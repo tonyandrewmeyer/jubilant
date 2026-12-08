@@ -1,4 +1,7 @@
 import json
+from typing import Any
+
+import pytest
 
 import jubilant
 from tests.unit.fake_secrets import (
@@ -135,3 +138,33 @@ def test_get_secret_with_access_revealed(run: mocks.Run):
             role='view',
         )
     ]
+
+
+def _revealed_secret_with(**changes: Any) -> dict[str, Any]:
+    uri, revealed = next(iter(SINGLE_SECRET_REVEALED.items()))
+    secret: dict[str, Any] = {k: v for k, v in revealed.items() if k != 'content'}
+    secret.update(changes)
+    return {uri: secret}
+
+
+@pytest.mark.parametrize(
+    ('changes', 'message'),
+    [
+        ({'error': 'permission denied'}, 'permission denied'),
+        ({'content': {'error': 'illegal base64 data'}}, 'illegal base64 data'),
+        ({}, 'no content'),
+        ({'content': {}}, 'no content'),
+        ({'content': {'checksum': 'abc'}}, 'no content'),
+    ],
+)
+def test_get_secret_with_reveal_error(run: mocks.Run, changes: dict[str, Any], message: str):
+    output = _revealed_secret_with(**changes)
+    run.handle(
+        ['juju', 'show-secret', 'example-charm-secret', '--format', 'json', '--reveal'],
+        stdout=json.dumps(output),
+    )
+    juju = jubilant.Juju()
+    uri = next(iter(output))
+    with pytest.raises(RuntimeError, match=message) as excinfo:
+        juju.show_secret('example-charm-secret', reveal=True)
+    assert f'secret:{uri}' in str(excinfo.value)

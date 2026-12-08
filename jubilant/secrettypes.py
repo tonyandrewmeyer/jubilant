@@ -86,8 +86,8 @@ class RevealedSecret(Secret):
         # Revision objects into dicts.
         kwargs = {f.name: getattr(secret, f.name) for f in dataclasses.fields(secret)}
         return RevealedSecret(
+            content=_revealed_content(d),
             # Secret content checksums were introduced in Juju 3.6.0
-            content=d['content']['Data'],
             checksum=d.get('checksum', ''),
             **kwargs,
         )
@@ -125,6 +125,24 @@ class Access:
     @classmethod
     def _from_dict(cls, d: dict[str, Any]) -> Access:
         return cls(target=d['target'], scope=d['scope'], role=d['role'])
+
+
+def _revealed_content(d: dict[str, Any]) -> dict[str, str]:
+    """Return the revealed content of a secret, raising if Juju couldn't reveal it.
+
+    When ``juju show-secret --reveal`` can't get a secret's value, the command
+    still succeeds: Juju puts the error in a top-level "error" field (fetching
+    the value failed), or in "content" instead of "Data" (decoding the value
+    failed), and leaves "content" out entirely if there is no value.
+    """
+    uri = 'secret:' + d['uri']
+    content: dict[str, Any] = d.get('content') or {}
+    error = d.get('error') or content.get('error')
+    if error:
+        raise RuntimeError(f'Juju could not reveal secret {uri}: {error}')
+    if 'Data' not in content:
+        raise RuntimeError(f'Juju returned no content for secret {uri}')
+    return content['Data']
 
 
 def _datetime_from_iso(dt: str) -> datetime.datetime:

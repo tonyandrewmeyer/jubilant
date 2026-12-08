@@ -1491,6 +1491,10 @@ class Juju:
                 the latest revision is revealed.
             revisions: Whether to include all revisions of the secret. Mutually
                 exclusive with *reveal* and *revision*.
+
+        Raises:
+            RuntimeError: If *reveal* is true and Juju reports that it couldn't
+                reveal the secret's content.
         """
         args = ['show-secret', identifier, '--format', 'json']
         if reveal:
