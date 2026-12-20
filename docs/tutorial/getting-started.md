@@ -14,11 +14,12 @@ This tutorial doesn't cover charm integration tests. To learn how to use Jubilan
 
 ## Install Jubilant
 
-Jubilant is published to PyPI, so you can install and use it with your favorite Python package manager:
+Jubilant is published to PyPI, so you can install and use it with your favorite Python package manager. In this tutorial, we'll use [uv](https://docs.astral.sh/uv/) in a new project:
 
 ```
-$ pip install jubilant
-# or
+$ mkdir jubilant-tutorial
+$ cd jubilant-tutorial
+$ uv init
 $ uv add jubilant
 ```
 
