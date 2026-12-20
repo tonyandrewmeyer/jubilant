@@ -74,6 +74,7 @@ jubilant wait 'jubilant.all_active(status)'
 
 2026-09-08 01:31:43,040 [snappass-test] status: active (snappass started)
 2026-09-08 01:31:43,040 [snappass-test/0] status: active (snappass started)
+2026-09-08 01:31:45,454 wait: ready after 2.4s
 2026-09-08 01:31:45,454 Ready condition succeeded 3 times (jubilant.all_active(status))
 ```
 
@@ -94,8 +95,10 @@ jubilant wait 'jubilant.all_active(status)' --verbose
 2026-09-08 01:34:25,406 INFO jubilant.wait [snappass-test/0] status: active (snappass started)
 2026-09-08 01:34:25,406 DEBUG jubilant.wait wait: status changed:
 + .model.name = 'mymodel'
++ .model.type = 'caas'
 + .model.controller = 'concierge-k8s'
 + .model.cloud = 'k8s'
++ .model.version = '3.6.28'
 + .model.model_status.current = 'available'
 + .apps['snappass-test'].charm = 'snappass-test'
 + .apps['snappass-test'].charm_origin = 'charmhub'
@@ -117,6 +120,7 @@ jubilant wait 'jubilant.all_active(status)' --verbose
 + .apps['snappass-test'].units['snappass-test/0'].leader = True
 + .apps['snappass-test'].units['snappass-test/0'].address = '10.1.0.215'
 + .apps['snappass-test'].units['snappass-test/0'].provider_id = 'snappass-test-0'
+2026-09-08 01:34:27,856 INFO jubilant wait: ready after 2.5s
 2026-09-08 01:34:27,856 INFO jubilant.cli Ready condition succeeded 3 times (jubilant.all_active(status))
 ```
 
@@ -132,17 +136,17 @@ jubilant wait
     [--juju-cli-bin JUJU_CLI_BIN]
     [--model MODEL]
     [--quiet | --verbose]
-    READY
+    ready
 
 positional arguments:
-  READY                 Python expression for the READY condition
+  ready                 Python expression for the ready condition
 
 options:
   -h, --help            show this help message and exit
   --delay DELAY         delay in seconds between status calls (default: 1.0)
   --error ERROR         Python expression for the error condition (default: None)
   --successes SUCCESSES
-                        number of times `READY` must evaluate to true for the wait to succeed
+                        number of times `ready` must evaluate to true for the wait to succeed
                         (default: 3)
   --timeout TIMEOUT     overall timeout in seconds (default: 180.0)
   --juju-cli-bin JUJU_CLI_BIN
