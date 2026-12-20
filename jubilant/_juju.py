@@ -229,6 +229,12 @@ class Juju:
             cloud: Name of the cloud to add credentials for.
             credential: Path to a YAML file containing credential to add, or a mapping
                 representing the parsed credential YAML (``{'credentials': ...}``).
+                If Juju is installed as a snap, the file is copied to a directory that
+                Juju can read, so a missing file (or a directory, or a literal ``~/...``
+                path) raises :class:`FileNotFoundError` or :class:`IsADirectoryError`
+                rather than :class:`CLIError`. Files that the credential refers to, such
+                as certificates, aren't copied, so they must be readable by snap Juju
+                (not in ``/tmp``, for example).
             client: Set to true to save credentials on the client, meaning controllers
                 created later will have access to them. You must specify ``client=True``
                 or provide *controller* (or both).
@@ -248,8 +254,9 @@ class Juju:
             args.extend(['--region', region])
 
         if isinstance(credential, (str, pathlib.Path)):
-            args.extend(['--file', str(credential)])
-            self.cli(*args, include_model=False)
+            with self._path_for_juju(credential) as credential_path:
+                args.extend(['--file', credential_path])
+                self.cli(*args, include_model=False)
         else:
             with tempfile.NamedTemporaryFile('w+', dir=self._temp_dir) as temp_file:
                 _yaml.safe_dump(credential, temp_file)
@@ -522,7 +529,7 @@ class Juju:
             args.extend(['--metadata-source', metadata_source])
 
         _, stderr = self._cli(*args, include_model=False)
-        logger.info('bootstrap output:\n%s', stderr)
+        logger.info('bootstrap output:\n%s', stderr.strip())
 
     def cli(self, *args: str, include_model: bool = True, stdin: str | None = None) -> str:
         """Run a Juju CLI command and return its standard output.
@@ -775,7 +782,8 @@ class Juju:
             if trust:
                 args.append('--trust')
 
-            self.cli(*args)
+            _, stderr = self._cli(*args)
+            logger.info('deploy output:\n%s', stderr.strip())
 
     def destroy_model(
         self,
@@ -1382,8 +1390,27 @@ class Juju:
                 args.append(temp)
                 args.append(destination)
                 self.cli(*args)
+            elif pathlib.Path(destination).is_dir():
+                # Remote source, existing local directory. Juju copies files from a Kubernetes
+                # container itself and can't copy into a directory, so name the file in the
+                # temporary directory. A glob, or a path that doesn't end in a name, needs scp
+                # to pick the names, which only works for machines.
+                remote_path = source.split(':', 1)[1]
+                name = remote_path.rstrip('/').rpartition('/')[2]
+                scp_names = name in ('', '.', '..', '~') or any(c in remote_path for c in '*?[')
+                args.append(source)
+                args.append(str(temp_dir) if scp_names else str(temp_dir / name))
+                self.cli(*args)
+                # Copy each item, because copytree(temp_dir, ...) would also copy the
+                # temporary directory's 0700 permissions to the destination.
+                for path in temp_dir.iterdir():
+                    target = pathlib.Path(destination) / path.name
+                    if path.is_dir():
+                        shutil.copytree(path, target, dirs_exist_ok=True)
+                    else:
+                        shutil.copy(path, target)
             else:
-                # Remote source, local destination
+                # Remote source, new local path
                 temp = str(temp_dir / '_temp')
                 args.append(source)
                 args.append(temp)
@@ -1484,6 +1511,10 @@ class Juju:
                 the latest revision is revealed.
             revisions: Whether to include all revisions of the secret. Mutually
                 exclusive with *reveal* and *revision*.
+
+        Raises:
+            ValueError: if Juju reports an error in the output, for example if it
+                couldn't get the secret's content when *reveal* is true.
         """
         args = ['show-secret', identifier, '--format', 'json']
         if reveal:
@@ -1496,8 +1527,24 @@ class Juju:
         output = json.loads(stdout)
         uri_from_juju, obj = next(iter(output.items()))
         secret = {'uri': uri_from_juju, **obj}
+
+        # On an error with a secret, the command succeeds but Juju reports it in "error".
+        if error := obj.get('error'):
+            raise ValueError(f'error getting secret {identifier!r}: {error}')
+
         if reveal:
+            # Juju still succeeds if it can't decode the content: it reports the error
+            # in the output and omits the content's "Data" field.
+            content: dict[str, Any] = obj.get('content') or {}
+            if 'Data' not in content:
+                if 'error' in content:
+                    # Juju serialises a decode error as {}, which loses the message.
+                    error = content['error'] or "couldn't decode content"
+                else:
+                    error = 'no content returned'
+                raise ValueError(f'error getting secret {identifier!r}: {error}')
             return RevealedSecret._from_dict(secret)
+
         return Secret._from_dict(secret)
 
     def show_unit(self, unit: str) -> UnitInfo:
@@ -1792,9 +1839,8 @@ class Juju:
             if error is not None and error(status):
                 name = getattr(error, '__qualname__', repr(error))
                 elapsed = time.monotonic() - start
-                raise WaitError(
-                    f'error function {name} returned true after {elapsed:.1f}s\n{status}'
-                )
+                message = f'error function {name} returned true after {elapsed:.1f}s'
+                raise WaitError(_wait_failure_message(message, status))
 
             if ready(status):
                 success_count += 1
@@ -1809,7 +1855,7 @@ class Juju:
 
         if status is None:
             raise TimeoutError(f'wait timed out after {timeout}s')
-        raise TimeoutError(f'wait timed out after {timeout}s\n{status}')
+        raise TimeoutError(_wait_failure_message(f'wait timed out after {timeout}s', status))
 
     @functools.cached_property
     def _juju_is_snap(self) -> bool:
@@ -1817,10 +1863,22 @@ class Juju:
         return which is not None and '/snap/' in which
 
     @functools.cached_property
+    def _snap_name(self) -> str:
+        """Snap instance name, such as ``juju``, or ``juju_3`` for a parallel install."""
+        which = shutil.which(self.cli_binary)
+        assert which is not None
+        # Commands in /snap/bin are named "<instance>" or "<instance>.<app>". An alias
+        # is a relative symlink to one of those, so follow it to get the instance name.
+        if os.path.islink(which) and '/' not in (target := os.readlink(which)):
+            which = target
+        return os.path.basename(which).split('.')[0]
+
+    @functools.cached_property
     def _temp_dir(self) -> str:
         if self._juju_is_snap:
-            # If Juju is running as a snap, we can't use /tmp, so put temp files here instead.
-            temp_dir = os.path.expanduser('~/snap/juju/common')
+            # If Juju is running as a snap, we can't use /tmp, so put temp files in the
+            # snap's own directory instead.
+            temp_dir = os.path.expanduser(f'~/snap/{self._snap_name}/common')
             os.makedirs(temp_dir, exist_ok=True)
             return temp_dir
         else:
@@ -1928,6 +1986,24 @@ def _log_short_status_if_needed(name: str, old: StatusInfo | None, new: StatusIn
         return
     template = '[%s] status changed: %s (%s) -> %s (%s)'
     logger_wait.log(level, template, name, old.current, old.message, new.current, new.message)
+
+
+def _wait_failure_message(message: str, status: Status) -> str:
+    """Return a failure message with a short summary and the string representation of `status`."""
+    items: list[tuple[str, str, str]] = []
+    for app_name, app in sorted(status.apps.items()):
+        items.append((app_name, app.app_status.current, app.app_status.message))
+
+        for unit_name, unit in sorted(app.units.items()):
+            items.append((unit_name, unit.workload_status.current, unit.workload_status.message))
+
+    if items:
+        message += '\n' + '\n'.join(
+            f'[{name}] status: {current} ({status_message})'
+            for name, current, status_message in items
+        )
+
+    return f'{message}\n::group::Full Status\n{status}\n::endgroup::'
 
 
 def _status_diff(old: Status | None, new: Status) -> str:
